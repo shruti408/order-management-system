@@ -2,7 +2,9 @@ const db = require('../config/db');
 const cloudinary = require('../config/cloudinary');
 const { v4: uuidv4 } = require('uuid');
 const stream = require('stream');
-const { Resend } = require ('resend');
+const { Resend } = require('resend');
+const resend = new Resend(process.env.RESEND_API_KEY);
+
 
 // Helper to stream multer buffer to Cloudinary
 const uploadBufferToCloudinary = (fileBuffer, fileName) => {
@@ -44,26 +46,31 @@ const createOrder = async (customerName, orderAmount, invoiceFile) => {
     if (result.affectedRows > 0) {
         // Send order confirmation email
         try {
-           const resend = new Resend(process.env.RESEND_API_KEY);
-
-           resend.emails.send({
-                from: `"Order Management System" <${process.env.GMAIL_USER}>`,
+            await resend.emails.send({
+                from: 'Order Management System <onboarding@resend.dev>',
                 to: process.env.NOTIFY_EMAIL,
                 subject: `New Order Created: #${orderId.slice(0, 8)}`,
                 html: `
-                    <h2>Order Created Successfully</h2>
-                    <p><strong>Order ID:</strong> ${orderId}</p>
-                    <p><strong>Customer Name:</strong> ${customerName}</p>
-                    <p><strong>Order Amount:</strong> ₹${orderAmount}</p>
-                    ${invoiceFileUrl ? `<p><a href="${invoiceFileUrl}">View Invoice PDF</a></p>` : ''}
-                `
+            <h2>Order Created Successfully</h2>
+            <p><strong>Order ID:</strong> ${orderId}</p>
+            <p><strong>Customer Name:</strong> ${customerName}</p>
+            <p><strong>Order Amount:</strong> ₹${orderAmount}</p>
+            ${invoiceFileUrl ? `<p><a href="${invoiceFileUrl}">View Invoice PDF</a></p>` : ''}
+        `
             });
-            console.log('Order notification email sent:', info.messageId);
+
+
+            console.log('Order notification email sent via Resend');
+
+            if (error) {
+                console.error('Resend API error:', error);
+            } else {
+                console.log('Resend email queued successfully:', data);
+            }
         } catch (emailError) {
             console.error('Order saved, but email notification failed:', emailError.message);
         }
-
-         const createdOrder = {
+        const createdOrder = {
             $id: orderId,
             orderId,
             customerName,
