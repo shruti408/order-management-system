@@ -2,7 +2,7 @@ const db = require('../config/db');
 const cloudinary = require('../config/cloudinary');
 const { v4: uuidv4 } = require('uuid');
 const stream = require('stream');
-const transporter = require('../config/mailer');
+const { Resend } = require ('resend');
 
 // Helper to stream multer buffer to Cloudinary
 const uploadBufferToCloudinary = (fileBuffer, fileName) => {
@@ -44,7 +44,9 @@ const createOrder = async (customerName, orderAmount, invoiceFile) => {
     if (result.affectedRows > 0) {
         // Send order confirmation email
         try {
-            const info = await transporter.sendMail({
+           const resend = new Resend(process.env.RESEND_API_KEY);
+
+           resend.emails.send({
                 from: `"Order Management System" <${process.env.GMAIL_USER}>`,
                 to: process.env.NOTIFY_EMAIL,
                 subject: `New Order Created: #${orderId.slice(0, 8)}`,
