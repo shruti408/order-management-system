@@ -1,101 +1,121 @@
-const { databases, storage, messaging, Query, InputFile } = require('../config/appwrite');
+const db = require('../config/db');
+const cloudinary = require('../config/cloudinary');
 const { v4: uuidv4 } = require('uuid');
+const stream = require('stream');
+const transporter = require('../config/mailer');
 
-// Appwrite collection and bucket IDs
-const DATABASE_ID = process.env.APPWRITE_DATABASE_ID;
-const COLLECTION_ID = process.env.APPWRITE_COLLECTION_ID;
-const BUCKET_ID = process.env.APPWRITE_BUCKET_ID;
-const TARGET_ID = process.env.APPWRITE_TARGET_ID;
+// Helper to stream multer buffer to Cloudinary
+const uploadBufferToCloudinary = (fileBuffer, fileName) => {
+    return new Promise((resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+            {
+                folder: 'invoices',
+                public_id: fileName,
+                resource_type: 'auto'
+            },
+            (error, result) => {
+                if (error) return reject(error);
+                resolve(result);
+            }
+        );
+
+        const bufferStream = new stream.PassThrough();
+        bufferStream.end(fileBuffer);
+        bufferStream.pipe(uploadStream);
+    });
+};
 
 const createOrder = async (customerName, orderAmount, invoiceFile) => {
-    // Generate a unique ID for the new order
     const orderId = uuidv4();
-    const orderDate = new Date().toISOString();
+    const orderDate = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    let invoiceFileUrl = null;
 
-    const inputFile = InputFile.fromBuffer(
-        invoiceFile.buffer,
-        invoiceFile.originalname,
-        invoiceFile.mimetype
-    );
-
-    //  Upload invoice to Appwrite Storage
-    const storageFile = await storage.createFile(
-        BUCKET_ID,
-        orderId,
-        inputFile
-    );
-    console.log(storageFile, 'invoice file uploaded');
-
-    // Construct the URL to the uploaded file
-    const invoiceFileUrl = `${process.env.APPWRITE_ENDPOINT}/storage/buckets/${BUCKET_ID}/files/${storageFile.$id}/view?project=${process.env.APPWRITE_PROJECT_ID}`;
-
-    // 2. Save order details to Appwrite Database
-    const orderDocument = {
-        customerName,
-        orderAmount,
-        orderDate,
-        invoiceFileUrl
-    };
-
-    const createdDocument = await databases.createDocument(
-        DATABASE_ID,
-        COLLECTION_ID,
-        orderId,
-        orderDocument
-    );
-
-    console.log(createdDocument, 'order created successfully');
- 
-    if (createdDocument) {
-        try {
-            const message = await messaging.createEmail(
-                uuidv4(),                         // messageId
-                'new order',                     // subject
-                'order created successfully',   // content
-                [],                             // topics (optional)
-                [],                             // users (optional)
-                [TARGET_ID],       // target
-            );
-            console.log(message, 'Notifications sent.');
-
-        } catch (error) {
-            console.error('Failed to send notifications:', error);
-        }
-        return createdDocument;
+    if (invoiceFile) {
+        const uploadResult = await uploadBufferToCloudinary(invoiceFile.buffer, orderId);
+        invoiceFileUrl = uploadResult.secure_url;
+        console.log('Uploaded to Cloudinary:', invoiceFileUrl);
     }
+
+    const [result] = await db.query(
+        'INSERT INTO orders (orderId, customerName, orderAmount, orderDate, invoiceFileUrl) VALUES (?, ?, ?, ?, ?)',
+        [orderId, customerName, orderAmount, orderDate, invoiceFileUrl]
+    );
+
+    if (result.affectedRows > 0) {
+        // Send order confirmation email
+        try {
+            const info = await transporter.sendMail({
+                from: `"Order Management System" <${process.env.GMAIL_USER}>`,
+                to: process.env.NOTIFY_EMAIL,
+                subject: `New Order Created: #${orderId.slice(0, 8)}`,
+                html: `
+                    <h2>Order Created Successfully</h2>
+                    <p><strong>Order ID:</strong> ${orderId}</p>
+                    <p><strong>Customer Name:</strong> ${customerName}</p>
+                    <p><strong>Order Amount:</strong> ₹${orderAmount}</p>
+                    ${invoiceFileUrl ? `<p><a href="${invoiceFileUrl}">View Invoice PDF</a></p>` : ''}
+                `
+            });
+            console.log('Order notification email sent:', info.messageId);
+        } catch (emailError) {
+            console.error('Order saved, but email notification failed:', emailError.message);
+        }
+
+        return {
+            $id: orderId,
+            orderId,
+            customerName,
+            orderAmount,
+            orderDate,
+            invoiceFileUrl
+        };
+    }
+
     return null;
 };
 
 const getOrderById = async (orderId) => {
-
     try {
-        const result = await databases.listDocuments(DATABASE_ID, COLLECTION_ID, [Query.equal('$id', orderId)]
+        const [rows] = await db.query(
+            'SELECT orderId AS `$id`, orders.* FROM orders WHERE orderId = ?',
+            [orderId]
         );
-        const response = result.documents.length > 0 ? result.documents[0] : null;
-        return response;
+        return rows[0] || null;
     } catch (error) {
         console.error('Error fetching order by ID:', error);
         return null;
     }
 };
 
-const getFileById = async (fileId) => {
+const getAllOrders = async () => {
     try {
-        const fileData = await storage.getFileDownload(BUCKET_ID, fileId);
-        return fileData;
-
+        const [rows] = await db.query(
+            'SELECT orderId AS `$id`, orders.* FROM orders ORDER BY orderDate DESC'
+        );
+        return rows;
     } catch (error) {
-        console.error('Error fetching file by ID:', error);
+        console.error('Error fetching orders:', error);
         return null;
     }
 };
 
-const getAllOrders = async () => {
+const getFileById = async (fileId) => {
     try {
-        const result = await databases.listDocuments(DATABASE_ID, COLLECTION_ID);
-        return result.documents;
+        const [rows] = await db.query(
+            'SELECT invoiceFileUrl FROM orders WHERE orderId = ?',
+            [fileId]
+        );
+        const fileUrl = rows[0]?.invoiceFileUrl;
+        if (!fileUrl) return null;
+
+        // Fetch the PDF bytes from Cloudinary so your existing route still returns a Buffer
+        const response = await fetch(fileUrl);
+        if (!response.ok) return null;
+
+        const arrayBuffer = await response.arrayBuffer();
+        return Buffer.from(arrayBuffer);
     } catch (error) {
-        console.error('Error fetching orders', error);
+        console.error('Error fetching file from Cloudinary:', error);
         return null;
     }
 };
@@ -106,4 +126,3 @@ module.exports = {
     getAllOrders,
     getFileById
 };
-

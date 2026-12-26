@@ -61,16 +61,17 @@ router.get('/orders/files/:id', async (req, res) => {
         const fileId = req.params.id;
         const fileData = await getFileById(fileId);
         
-        // binarydata    
-        const binarydata = new Uint8Array(fileData);
-            
+         if (!fileData) {
+            return res.status(404).json({ error: 'Invoice file not found.' });
+        }
+        
         // Set HTTP Headers
         res.setHeader('Content-Type', 'application/pdf'); // Or other appropriate MIME type
         res.setHeader('Content-Disposition', 'attachment; filename="document.pdf"');
-        res.setHeader('Content-Length', binarydata.length);
+        res.setHeader('Content-Length', fileData.length);
 
         // 3. Send the binary data
-         res.status(200).send( binarydata );
+         res.status(200).send( fileData ) ;
           
     } catch (error) {
         console.error('Error fetching file by ID:', error);
