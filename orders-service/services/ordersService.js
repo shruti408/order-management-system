@@ -61,7 +61,7 @@ const createOrder = async (customerName, orderAmount, invoiceFile) => {
             console.error('Order saved, but email notification failed:', emailError.message);
         }
 
-        return {
+         const createdOrder = {
             $id: orderId,
             orderId,
             customerName,
@@ -69,6 +69,8 @@ const createOrder = async (customerName, orderAmount, invoiceFile) => {
             orderDate,
             invoiceFileUrl
         };
+        console.log(createdOrder, 'order created successfully');
+        return createdOrder;
     }
 
     return null;
